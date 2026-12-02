@@ -2,6 +2,13 @@
 
 Experimental E10 build of eufy-mega-security (base 0.1.275).
 
+## 0.1.275.2 (2 Dec 2026)
+
+- **New: E10 live quality** (`experimental_e10_live_quality`, default `off`, untested on hardware). Asks each E10 call for a live quality (`2k` for full resolution) over the data channel the camera offers. Uses the S350's quality command; not confirmed on the E10 yet. Video carries on unchanged if the camera ignores it or the channel fails. Log lines: `e10_quality_*`.
+- Background: the E10's RTSP stream measured 1920×1080 at 15 fps; the sensor is 2688×1520 at 15 fps, and the app's 2K setting is not saved on the camera.
+- With the option off, E10 calls are exactly as before (the data section is still rejected).
+- Tests: `test-e10/e10-live-quality.test.ts` covers the offer/answer with and without the data section and the 2K request bytes.
+
 ## 0.1.275.1 (21 Nov 2026)
 
 - **Rebased on upstream 0.1.275** (from 0.1.259): picks up 16 upstream releases of fixes, including upstream's own E10 work (relay permission renewal, keepalive profile, keeping connected E10 video after a signalling hangup). Upstream still documents the E10 five-minute stop as unresolved, so the call rollover here is unchanged.

@@ -1,7 +1,7 @@
 /**
  * Validates native doorbell RTC offers before the trial creates a peer.
  * This boundary selects one receive-only H.264 track and rejects unused audio
- * and SCTP sections. It retains no SDP, credentials, addresses or identifiers.
+ * and SCTP sections (SCTP can be kept by the opt-in E10 live-quality experiment). It retains no SDP, credentials, addresses or identifiers.
  */
 import { isIP } from "node:net";
 import { nvrCandidate } from "./nvr-protocol.js";
@@ -41,10 +41,17 @@ export interface DoorbellRtcOffer {
 
   /** Original media order, used to put rejected sections back into the wire answer. */
   readonly media: readonly { readonly line: string; readonly mid: string }[];
+
+  /**
+   * LOCAL EXPERIMENT (E10 live quality): the offer's SCTP section, kept only when
+   * the caller asked for it. Undefined keeps the established video-only answer.
+   */
+  readonly dataIndex?: number;
+  readonly dataMid?: string;
 }
 
 /** Select H.264 and reject unused sections without allowing an unbounded SDP parser input. */
-export function doorbellRtcOffer(value: unknown): DoorbellRtcOffer {
+export function doorbellRtcOffer(value: unknown, keepData = false): DoorbellRtcOffer {
   if (typeof value !== "string" || Buffer.byteLength(value) > 32768 || /[^\x09\x0a\x0d\x20-\x7e]/.test(value)) throw new DoorbellRtcError("offer", "offer_text");
   const lines = value.split(/\r?\n/).filter(Boolean);
   if (lines.length > 256 || lines.some(line => line.length > 8192) || lines[0] !== "v=0") throw new DoorbellRtcError("offer", "offer_text");
@@ -106,17 +113,28 @@ export function doorbellRtcOffer(value: unknown): DoorbellRtcOffer {
     }
   }
 
+  // LOCAL EXPERIMENT (E10 live quality): optionally keep the SCTP section so a
+  // data channel can carry a live-quality request. Only a port-bearing section
+  // is kept; a port-zero (already rejected) section stays rejected.
+  const dataIndex = keepData ? sections.findIndex(section => /^m=application [1-9]\d{0,4} /.test(section[0]!)) : -1;
+  const data = dataIndex >= 0 ? sections[dataIndex]! : null;
+  const dataMid = data ? mids[dataIndex]![0]!.slice(6) : undefined;
+  const setup = (line: string): string => line === "a=setup:actpass" ? "a=setup:active" : line;
+
   // Choosing the permitted passive answer avoids the doorbell's DTLS mismatch.
-  // Its unused SCTP section must stay rejected so RTP cannot later fail on SCTP.
-  const output = session.filter(line => !line.startsWith("a=group:BUNDLE "))
-    .map(line => line === "a=setup:actpass" ? "a=setup:active" : line);
-  output.push(`a=group:BUNDLE ${mid}`);
+  // By default its unused SCTP section stays rejected so RTP cannot later fail on SCTP.
+  const output = session.filter(line => !line.startsWith("a=group:BUNDLE ")).map(setup);
+  output.push(`a=group:BUNDLE ${data && dataIndex < index ? `${dataMid} ${mid}` : data ? `${mid} ${dataMid}` : mid}`);
 
   // The local peer library constructs transports even for port-zero sections.
-  // Give it only video, then restore explicit rejections in the wire answer.
-  output.push(...video.map(line => line === "a=setup:actpass" ? "a=setup:active" : line));
+  // Give it only video (and the kept SCTP section, in offer order), then restore
+  // explicit rejections in the wire answer.
+  if (data && dataIndex < index) output.push(...data.map(setup));
+  output.push(...video.map(setup));
+  if (data && dataIndex > index) output.push(...data.map(setup));
   return { sdp: output.join("\r\n") + "\r\n", mid, index, payloadType, parameters,
-    media: sections.map((section, i) => ({ line: section[0]!, mid: mids[i]![0]!.slice(6) })) };
+    media: sections.map((section, i) => ({ line: section[0]!, mid: mids[i]![0]!.slice(6) })),
+    ...(data && dataMid !== undefined ? { dataIndex, dataMid } : {}) };
 }
 
 /** Restore rejected media in the original order without constructing local SCTP or audio transports. */
@@ -124,13 +142,31 @@ export function doorbellRtcAnswer(offer: DoorbellRtcOffer, value: string): strin
   if (Buffer.byteLength(value) > 32768) throw new DoorbellRtcError("peer");
   const lines = value.split(/\r?\n/).filter(Boolean);
   const start = lines.findIndex(line => line.startsWith("m="));
-  if (start < 0 || !lines[start]!.startsWith("m=video ") || lines.filter(line => line.startsWith("m=")).length !== 1
-    || !lines.slice(start).includes(`a=mid:${offer.mid}`)) throw new DoorbellRtcError("peer");
+  if (start < 0) throw new DoorbellRtcError("peer");
+
+  // Split the local answer into its media sections, keyed by mid.
+  const local = new Map<string, string[]>();
+  let current: string[] | null = null;
+  for (const line of lines.slice(start)) {
+    if (line.startsWith("m=")) { current = [line]; local.set(`#${local.size}`, current); continue; }
+    current!.push(line);
+  }
+  const byMid = new Map<string, string[]>();
+  for (const section of local.values()) {
+    const mid = section.find(line => line.startsWith("a=mid:"))?.slice(6);
+    if (mid !== undefined) byMid.set(mid, section);
+  }
+  const kept = offer.dataMid === undefined ? 1 : 2;
+  const video = byMid.get(offer.mid);
+  const data = offer.dataMid === undefined ? undefined : byMid.get(offer.dataMid);
+  if (local.size !== kept || !video || !video[0]!.startsWith("m=video ")
+    || offer.dataMid !== undefined && (!data || !data[0]!.startsWith("m=application "))) throw new DoorbellRtcError("peer");
   const output = lines.slice(0, start).filter(line => !line.startsWith("a=group:BUNDLE "));
-  output.push(`a=group:BUNDLE ${offer.mid}`);
+  output.push(`a=group:BUNDLE ${offer.media.filter((_, i) => i === offer.index || i === offer.dataIndex).map(section => section.mid).join(" ")}`);
   for (let i = 0; i < offer.media.length; i++) {
     const section = offer.media[i]!;
-    if (i === offer.index) output.push(...lines.slice(start));
+    if (i === offer.index) output.push(...video);
+    else if (i === offer.dataIndex && data) output.push(...data);
     else output.push(section.line.replace(/^(m=\w+) \d+/, "$1 0"), "c=IN IP4 0.0.0.0", `a=mid:${section.mid}`, "a=inactive");
   }
   return output.join("\r\n") + "\r\n";

@@ -184,6 +184,16 @@ export interface NvrRtcOptions {
   readonly e10NoRelay?: boolean;
   /** LOCAL EXPERIMENT (e10x7): value-free route line once the E10 peer connects (path, candidate types, lan). */
   readonly onE10Route?: (line: string) => void;
+  /**
+   * LOCAL EXPERIMENT (E10 live quality): native live-quality code (0 auto, 1 720p,
+   * 2 1080p, 3 2K, 4 4K, as on the T8416). When set, the E10 call keeps the offer's
+   * data section, opens the data channel and sends one quality request once video
+   * starts. Channel trouble is logged and never ends the call. Omit to keep the
+   * established video-only call.
+   */
+  readonly e10LiveQuality?: number;
+  /** LOCAL EXPERIMENT (E10 live quality): value-free progress lines (event, message). */
+  readonly onE10Quality?: (event: string, message: string) => void;
 
   /**
    * Total owned lifetime, including signalling and media. Omission keeps the
@@ -373,6 +383,11 @@ export class NvrRtcSession {
   #e10ToleratedAt: number | null = null;
   #e10FollowupTimers: NodeJS.Timeout[] = [];
   #e10RawBytes = 0;
+  /** LOCAL EXPERIMENT (E10 live quality): the channel chosen for the request, and per-call counters. */
+  #e10QualityChannel: RTCDataChannel | null = null;
+  #e10QualityChannels = 0;
+  #e10QualitySent = false;
+  #e10QualityReplies = 0;
   #e10NeedRandomAccess = true;
   readonly #e10Assembler = new DoorbellH264Assembler(() => {
     this.#e10NeedRandomAccess = true; this.stats.videoSequenceRecoveries++;
@@ -475,6 +490,8 @@ export class NvrRtcSession {
     if (options.e10RtpTrial && (options.cameraType !== 314 || options.station !== options.camera || options.channel !== 0
       || (options.sensor ?? 0) !== 0 || options.audio || options.modeObserver || options.powerTrial || options.guardTrial
       || options.liveControls)) throw new NvrTrialError("admission");
+    if (options.e10LiveQuality !== undefined && (!options.e10RtpTrial || !Number.isInteger(options.e10LiveQuality)
+      || options.e10LiveQuality < 0 || options.e10LiveQuality > 4)) throw new NvrTrialError("admission");
     this.#externalAbort = () => this.#fail("cancelled");
     options.signal.addEventListener("abort", this.#externalAbort, { once: true });
   }
@@ -1306,7 +1323,7 @@ export class NvrRtcSession {
       if (!this.#accepted || this.#peer) throw new NvrTrialError("negotiation", "offer_order");
       let offer: ReturnType<typeof nvrOffer>;
       if (this.options.e10RtpTrial) {
-        try { offer = this.#e10Offer = doorbellRtcOffer(data.value); }
+        try { offer = this.#e10Offer = doorbellRtcOffer(data.value, this.options.e10LiveQuality !== undefined); }
         catch {
           throw refineE10OfferFailure(new NvrTrialError("negotiation", "offer_media_tracks"), data.value, this.options);
         }
@@ -1315,6 +1332,9 @@ export class NvrRtcSession {
         catch (error) { throw refineE10OfferFailure(error, data.value, this.options); }
       }
       this.#mid = offer.mid; this.#stage = "negotiation";
+      if (this.#e10Offer && this.options.e10LiveQuality !== undefined && this.#e10Offer.dataMid === undefined) {
+        this.#e10QualityReport("e10_quality_no_data_section", "offer has no usable data section; quality request skipped");
+      }
       this.#markTiming("offer");
       let peer: RTCPeerConnection;
       try { peer = this.#peer = this.dependencies.peer(this.#e10Offer ? e10IceServers(this.#turn, this.options.e10NoRelay === true) : this.#turn, this.#e10Offer ?? undefined);
@@ -1342,12 +1362,15 @@ export class NvrRtcSession {
         if (this.#answerSent) this.#flushLocal();
       });
       peer.onDataChannel.subscribe(channel => {
-        if (this.#e10Offer) { channel.close(); this.#fail("channel"); }
+        if (this.#e10Offer?.dataMid !== undefined) this.#e10QualityAttach(channel, "remote");
+        else if (this.#e10Offer) { channel.close(); this.#fail("channel"); }
         else this.#attach(channel);
       });
       if (this.#e10Offer) this.#receiveE10Video(peer, this.#e10Offer);
       await this.#step("peer_setup", () => {
         if (!this.#e10Offer) for (const label of ["WebrtcDataChannel", "audio", "idr", "video", "notify", "download"]) this.#attach(peer.createDataChannel(label));
+        // LOCAL EXPERIMENT (E10 live quality): our own control channel on the kept SCTP section.
+        else if (this.#e10Offer.dataMid !== undefined) this.#e10QualityAttach(peer.createDataChannel("WebrtcDataChannel"), "local");
         // The RTP-only peer has no SCTP-created ICE transport at this point.
         // Retain the existing RTP receiver's stock peer timing and bounded owner.
         if (!this.#e10Offer) {
@@ -1412,6 +1435,7 @@ export class NvrRtcSession {
             output = this.#cache.startup;
             this.#e10NeedRandomAccess = false; this.#bootstrapped = true; this.#codec = "h264";
             this.#markTiming("firstVideo");
+            if (this.#e10QualityChannel || this.#e10Offer?.dataMid !== undefined) setImmediate(() => this.#e10QualityMaybeSend());
           }
           if (!this.output.write(output)) throw new NvrTrialError("video");
           this.#startVideoObserved = true;
@@ -1442,6 +1466,71 @@ export class NvrRtcSession {
 
   async #candidate(candidate: string): Promise<void> {
     await this.#step("remote_candidate", () => this.#peer!.addIceCandidate(new RTCIceCandidate({ candidate, sdpMid: this.#mid, sdpMLineIndex: 0 }))); this.#guard();
+  }
+
+  #e10QualityReport(event: string, message: string): void {
+    try { this.options.onE10Quality?.(event, message); } catch { /* Diagnostics only. */ }
+  }
+
+  /**
+   * LOCAL EXPERIMENT (E10 live quality). Keep a channel on the E10 call without
+   * the NVR channel contract: no heartbeat loop, no framing checks and no call
+   * failure when it closes. Only the first open channel carries the request.
+   */
+  #e10QualityAttach(channel: RTCDataChannel, origin: "local" | "remote"): void {
+    if (this.#retired || ++this.#e10QualityChannels > 8) { try { channel.close(); } catch { /* ignore */ } return; }
+    const named = channel.label === "WebrtcDataChannel";
+    this.#e10QualityReport("e10_quality_channel", `origin=${origin} control_label=${named}`);
+    let opened = false;
+    const open = (): void => {
+      if (this.#retired || opened) return;
+      opened = true;
+      this.#e10QualityReport("e10_quality_channel_open", `origin=${origin} control_label=${named}`);
+      if (!this.#e10QualityChannel || named && this.#e10QualityChannel.label !== "WebrtcDataChannel" && !this.#e10QualitySent) {
+        this.#e10QualityChannel = channel;
+      }
+      try { channel.send(nvrHeartbeat()); } catch { /* best effort */ }
+      this.#e10QualityMaybeSend();
+    };
+    channel.onopen = open;
+    channel.onclose = () => {
+      if (!this.#retired) this.#e10QualityReport("e10_quality_channel_closed", `origin=${origin}`);
+      if (this.#e10QualityChannel === channel) this.#e10QualityChannel = null;
+    };
+    channel.onmessage = event => {
+      if (this.#retired) return;
+      const data = Buffer.isBuffer(event.data) ? event.data : Buffer.from(String(event.data));
+      if (++this.#e10QualityReplies > 6) return;
+      const head = data.subarray(0, 4).toString("latin1");
+      const marker = data.indexOf("XZYH");
+      const command = marker >= 0 && data.length >= marker + 6 ? data.readUInt16LE(marker + 4) : -1;
+      this.#e10QualityReport("e10_quality_reply", `origin=${origin} bytes=${data.length} head=${/^[A-Za-z]{4}$/.test(head) ? head : "bin"} command=${command}`);
+    };
+
+    // A channel the camera opens can already be open when it is announced.
+    if (channel.readyState === "open") open();
+  }
+
+  /** Send one live-quality request per call, after video starts and a channel is open. */
+  #e10QualityMaybeSend(): void {
+    const quality = this.options.e10LiveQuality;
+    const channel = this.#e10QualityChannel;
+    if (quality === undefined || this.#e10QualitySent || this.#retired || this.#e10NeedRandomAccess
+      || !channel || channel.readyState !== "open") return;
+    this.#e10QualitySent = true;
+    try {
+      const segment = this.#segment = Math.min(254, this.#segment + 1);
+      const packet = nvrLiveCommand(this.options.administrator, segment, this.options.channel, { kind: "quality", value: quality, sensor: 0 });
+      let packets: Buffer[];
+      try { packets = nvrPackets(packet, this.#outSequence++ % 65536, Date.now()); }
+      finally { packet.fill(0); }
+      for (const part of packets) channel.send(part);
+      this.#e10QualityReport("e10_quality_sent", `quality=${quality} control_label=${channel.label === "WebrtcDataChannel"}`);
+      const timer = setTimeout(() => {
+        if (!this.#retired) this.#e10QualityReport("e10_quality_summary", `replies=${this.#e10QualityReplies} (check the stream resolution to confirm)`);
+      }, 5_000);
+      timer.unref?.();
+    } catch { this.#e10QualityReport("e10_quality_send_failed", "request could not be sent; video continues"); }
   }
 
   #attach(channel: RTCDataChannel): void {

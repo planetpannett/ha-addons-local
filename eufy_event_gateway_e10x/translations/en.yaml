@@ -92,6 +92,9 @@ configuration:
   experimental_e10_lan_ip:
     name: E10 LAN IP for the probe
     description: Optional. The E10's private IPv4 address (from your router), used only if Eufy's inventory gives none.
+  experimental_e10_live_quality:
+    name: E10 live quality (untested)
+    description: off (default) keeps the normal video-only call. Otherwise each E10 call opens the camera's data channel and asks for this live quality (2k for full resolution). Borrowed from the S350, not yet confirmed on the E10; if the camera ignores it, video carries on as before. Look for e10_quality in the log.
   username:
     name: Eufy username
     description: Dedicated guest Eufy account shared with the required cameras.

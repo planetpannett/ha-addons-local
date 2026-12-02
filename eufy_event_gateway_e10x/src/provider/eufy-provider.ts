@@ -125,6 +125,13 @@ const E10_HEALTH_GUARD = process.env.EUFY_GATEWAY_EXPERIMENTAL_E10_HEALTH_GUARD 
 const E10_RECONNECT_ON_REFUSAL = process.env.EUFY_GATEWAY_EXPERIMENTAL_E10_RECONNECT_ON_REFUSAL !== "false";
 /** LOCAL EXPERIMENT (e10x7): E10 calls offer no TURN relay, so media can only take a direct LAN/NAT route (default off). */
 const E10_NO_RELAY = process.env.EUFY_GATEWAY_EXPERIMENTAL_E10_NO_RELAY === "true";
+/**
+ * LOCAL EXPERIMENT (E10 live quality): ask each E10 call for a live quality over the
+ * call's data channel. off (default) keeps the video-only call. Codes follow the
+ * T8416 ladder: auto 0, 720p 1, 1080p 2, 2k 3, 4k 4. Unconfirmed on E10 hardware.
+ */
+const E10_LIVE_QUALITY = ((value): number | undefined => ({ auto: 0, "720p": 1, "1080p": 2, "2k": 3, "4k": 4 } as Record<string, number>)[value ?? ""])(
+  process.env.EUFY_GATEWAY_EXPERIMENTAL_E10_LIVE_QUALITY);
 /** LOCAL EXPERIMENT (e10x7): log the media route of each E10 call (default on; value-free). */
 const E10_ROUTE_LOG = process.env.EUFY_GATEWAY_EXPERIMENTAL_E10_ROUTE_LOG !== "false";
 /** LOCAL EXPERIMENT (e10x7): read-only PPCS LAN lookup probe of the E10 after inventory loads (default off). */
@@ -2846,6 +2853,9 @@ export class EufyProvider implements CameraProvider, CaptchaProvider {
         // LOCAL EXPERIMENT (e10x7): see e10-route.ts. Both default to the previous behaviour except the value-free route log.
         ...(e10 && E10_NO_RELAY ? { e10NoRelay: true } : {}),
         ...(e10 && E10_ROUTE_LOG ? { onE10Route: (line: string) => logger.info("e10_route", line) } : {}),
+        // LOCAL EXPERIMENT (E10 live quality): default off, see nvr-rtc-session.ts.
+        ...(e10 && !entry.diagnostic && E10_LIVE_QUALITY !== undefined
+          ? { e10LiveQuality: E10_LIVE_QUALITY, onE10Quality: (event: string, message: string) => logger.info(event, message) } : {}),
         // LOCAL EXPERIMENT: default off, see nvr-rtc-session.ts.
         e10SignalTolerance: E10_SIGNAL_TOLERANCE, e10SignalVideoGraceMilliseconds: E10_SIGNAL_GRACE_MS,
         onE10Signal: (summary: string, tolerated: boolean, event?: string) => {
@@ -2869,7 +2879,7 @@ export class EufyProvider implements CameraProvider, CaptchaProvider {
             if (!binding.current()) throw new NvrTrialError("cancelled");
             return make(await this.#client.nvrSignallingContext(entry.station.serial, region, entry.controller.signal));
           } });
-        logger.info("e10_rollover_enabled", `lead_ms=${E10_ROLLOVER_LEAD_MS} call_limit_ms=${E10_CALL_LIMIT_MS} mode=${E10_ROLLOVER_MODE} health_guard=${E10_HEALTH_GUARD} no_relay=${E10_NO_RELAY}`);
+        logger.info("e10_rollover_enabled", `lead_ms=${E10_ROLLOVER_LEAD_MS} call_limit_ms=${E10_CALL_LIMIT_MS} mode=${E10_ROLLOVER_MODE} health_guard=${E10_HEALTH_GUARD} no_relay=${E10_NO_RELAY} live_quality=${E10_LIVE_QUALITY ?? "off"}`);
         entry.session = source as unknown as NvrRtcSession;
         return entry.session;
       }

@@ -51,6 +51,15 @@ Eufy still has to set up each call over the internet (every ~5 minutes). Video c
 
 - `experimental_e10_lan_probe` (default off, read-only): after sign-in, asks the E10 three times (a minute apart) on UDP 32108 whether it answers the local lookup other Eufy cameras answer. It sends only the 4-byte LAN search and logs `e10_lan_probe answered=true|false` with no addresses. If the inventory has no LAN address for the E10, set `experimental_e10_lan_ip` to its IP from your router. `answered=true` means a fully local stream might be possible. `answered=false` on all three rounds means it isn't, with current firmware.
 
+### 0.1.275.2: E10 live quality (opt-in, untested on hardware)
+
+The E10's own RTSP stream is capped at 1920×1080. The camera sensor does 2688×1520 (2.5K), and the eufy app's live view offers up to 2K, but that choice is not saved on the camera, so it does not carry over to the gateway's calls.
+
+- `experimental_e10_live_quality` (default `off`): `auto`, `720p`, `1080p`, `2k` or `4k`. When set, each E10 call keeps the data channel the camera offers (instead of rejecting it), opens it, and once video starts sends one live-quality request. The request is the S350 (T8416) command (2730, `quality` 3 = 2K), which is **not yet confirmed on the E10**. With rollover on, every new call sends it again.
+- Nothing in it can end the call: if the camera offers no data channel, closes it or ignores the request, video carries on exactly as before.
+- Log lines start with `e10_quality` (`_channel`, `_channel_open`, `_sent`, `_reply`, `_summary`, `_no_data_section`). They carry counts, sizes and command numbers only.
+- The real test is the picture size. In Frigate: `/api/ffprobe?paths=rtsp://127.0.0.1:8554/<camera>` shows `width`/`height`. 2688×1520 (or 2560×1440) means it worked; 1920×1080 means the camera ignored it, so set the option back to `off`.
+
 Fake-call tests (no camera needed): `npm run test:e10`.
 
 **Rollback:** branch `backup/pre-e10x7` marks the last e10x6 commit. To go back, reset `main` to that branch (or revert the merge), bump `version` in `config.yaml` above the current one, and update the add-on in HA.

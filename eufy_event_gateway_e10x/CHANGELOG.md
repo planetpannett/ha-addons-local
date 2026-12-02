@@ -2,6 +2,10 @@
 
 Experimental E10 build of eufy-mega-security (base 0.1.275).
 
+## 0.1.275.4 (2 Dec 2026)
+
+- **Diagnostic only.** On hardware, 0.1.275.3 sent the SCTP INIT over the working DTLS link but the E10 never answered (`association=2`, then closed after ~27 s); video and rollover were unaffected. This build logs `e10_quality_offer` once per call: the offer's section kinds, BUNDLE membership, ports, sctp-port, max-message-size and attribute names (no addresses, keys, fingerprints or ids), to see whether the data section expects its own connection.
+
 ## 0.1.275.3 (2 Dec 2026)
 
 - **E10 live quality, second try.** On hardware, 0.1.275.2 kept the E10's data channel but it never opened (no `e10_quality_channel_open`), so no request was sent; video stayed 1920×1080. The peer library makes the answering side wait for the camera to start the data link, and the camera didn't. Now the gateway starts it (`experimental_e10_quality_sctp_role: client`, default), using the stream ids of its DTLS role. `server` restores the 0.1.275.2 behaviour.

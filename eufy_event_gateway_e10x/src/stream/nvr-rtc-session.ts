@@ -1338,6 +1338,7 @@ export class NvrRtcSession {
         catch (error) { throw refineE10OfferFailure(error, data.value, this.options); }
       }
       this.#mid = offer.mid; this.#stage = "negotiation";
+      if (this.#e10Offer?.shape) this.#e10QualityReport("e10_quality_offer", this.#e10Offer.shape);
       if (this.#e10Offer && this.options.e10LiveQuality !== undefined && this.#e10Offer.dataMid === undefined) {
         this.#e10QualityReport("e10_quality_no_data_section", "offer has no usable data section; quality request skipped");
       }

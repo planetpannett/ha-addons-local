@@ -48,6 +48,9 @@ export interface DoorbellRtcOffer {
    */
   readonly dataIndex?: number;
   readonly dataMid?: string;
+
+  /** LOCAL EXPERIMENT: value-free shape of the offer (kinds, bundle, ports, flags). No addresses, keys or ids. */
+  readonly shape?: string;
 }
 
 /** Select H.264 and reject unused sections without allowing an unbounded SDP parser input. */
@@ -132,9 +135,32 @@ export function doorbellRtcOffer(value: unknown, keepData = false): DoorbellRtcO
   if (data && dataIndex < index) output.push(...data.map(setup));
   output.push(...video.map(setup));
   if (data && dataIndex > index) output.push(...data.map(setup));
-  return { sdp: output.join("\r\n") + "\r\n", mid, index, payloadType, parameters,
+  const shape = keepData ? offerShape(session, sections, mids.map(mid => mid[0]!.slice(6))) : undefined;
+  return { sdp: output.join("\r\n") + "\r\n", mid, index, payloadType, parameters, ...(shape ? { shape } : {}),
     media: sections.map((section, i) => ({ line: section[0]!, mid: mids[i]![0]!.slice(6) })),
     ...(data && dataMid !== undefined ? { dataIndex, dataMid } : {}) };
+}
+
+/**
+ * LOCAL EXPERIMENT: describe an offer's structure for the E10 live-quality log.
+ * Only section kinds, bundle membership, ports, counts and attribute names are
+ * reported, never addresses, credentials, fingerprints or identifiers.
+ */
+function offerShape(session: readonly string[], sections: readonly string[][], mids: readonly string[]): string {
+  const bundle = session.find(line => line.startsWith("a=group:BUNDLE "))?.split(" ").slice(1) ?? [];
+  const parts = [`bundle=${bundle.length ? bundle.map(m => { const i = mids.indexOf(m); return i < 0 ? "?" : sections[i]![0]!.slice(2).split(" ")[0]; }).join("+") : "none"}`,
+    `session_ice=${session.some(l => l.startsWith("a=ice-ufrag:"))} session_setup=${session.find(l => l.startsWith("a=setup:"))?.slice(8) ?? "none"}`];
+  for (const section of sections) {
+    const kind = section[0]!.slice(2).split(" ")[0]!;
+    const port = section[0]!.split(" ")[1];
+    const attr = (name: string): string | undefined => section.find(l => l.startsWith(`a=${name}:`))?.slice(name.length + 3);
+    const flags = ["sendonly", "recvonly", "sendrecv", "inactive", "rtcp-mux", "bundle-only"].filter(f => section.includes(`a=${f}`));
+    parts.push(`${kind}{port=${/^\d{1,5}$/.test(port ?? "") ? port : "?"} own_ice=${!!attr("ice-ufrag")} own_fp=${!!attr("fingerprint")}`
+      + ` setup=${attr("setup") ?? "-"} candidates=${section.filter(l => l.startsWith("a=candidate:")).length}`
+      + (kind === "application" ? ` sctp_port=${/^\d{1,5}$/.test(attr("sctp-port") ?? "") ? attr("sctp-port") : "-"} max_msg=${/^\d{1,10}$/.test(attr("max-message-size") ?? "") ? attr("max-message-size") : "-"} fmt=${section[0]!.split(" ").slice(3).join("_") || "-"}` : "")
+      + `${flags.length ? " " + flags.join(",") : ""}}`);
+  }
+  return parts.join(" ");
 }
 
 /** Restore rejected media in the original order without constructing local SCTP or audio transports. */

@@ -77,3 +77,12 @@ test("the 2K request is the T8416 quality command 2730 with quality 3 on sensor 
   const body = JSON.parse(packet.subarray(16).toString());
   assert.deepEqual(body, { account_id: "admin-1", cmd: 2730, payload: { mode: -1, quality: 3, primary_view: -1, sensor: 0 } });
 });
+
+test("the offer shape line names kinds, bundle and ports but no keys or addresses", () => {
+  const checked = doorbellRtcOffer(offer(), true);
+  assert.ok(checked.shape);
+  assert.match(checked.shape!, /bundle=video\+application/);
+  assert.match(checked.shape!, /application\{port=9 own_ice=false own_fp=false setup=- candidates=0 sctp_port=5000/);
+  assert.ok(!checked.shape!.includes("abcd") && !checked.shape!.includes("AB:AB") && !checked.shape!.includes("127.0.0.1"));
+  assert.equal(doorbellRtcOffer(offer()).shape, undefined);
+});

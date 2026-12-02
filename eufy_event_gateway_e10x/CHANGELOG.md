@@ -2,6 +2,12 @@
 
 Experimental E10 build of eufy-mega-security (base 0.1.275).
 
+## 0.1.275.3 (2 Dec 2026)
+
+- **E10 live quality, second try.** On hardware, 0.1.275.2 kept the E10's data channel but it never opened (no `e10_quality_channel_open`), so no request was sent; video stayed 1920×1080. The peer library makes the answering side wait for the camera to start the data link, and the camera didn't. Now the gateway starts it (`experimental_e10_quality_sctp_role: client`, default), using the stream ids of its DTLS role. `server` restores the 0.1.275.2 behaviour.
+- **New log lines:** `e10_quality_sctp role=client init_sent=true`, `e10_quality_sctp state=connected|closed`, and `e10_quality_sctp_stalled association=N dtls=STATE` if the link isn't up 15 s after the answer.
+- Still off unless `experimental_e10_live_quality` is set.
+
 ## 0.1.275.2 (2 Dec 2026)
 
 - **New: E10 live quality** (`experimental_e10_live_quality`, default `off`, untested on hardware). Asks each E10 call for a live quality (`2k` for full resolution) over the data channel the camera offers. Uses the S350's quality command; not confirmed on the E10 yet. Video carries on unchanged if the camera ignores it or the channel fails. Log lines: `e10_quality_*`.

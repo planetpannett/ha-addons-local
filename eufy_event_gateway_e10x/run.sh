@@ -59,6 +59,7 @@ export EUFY_GATEWAY_EXPERIMENTAL_E10_LAN_PROBE="$(jq -r 'if .experimental_e10_la
 export EUFY_GATEWAY_EXPERIMENTAL_E10_LAN_IP="$(jq -r '.experimental_e10_lan_ip // ""' "$options")"
 # LOCAL EXPERIMENT: E10 live quality request over the call's data channel: off | auto | 720p | 1080p | 2k | 4k (default off).
 export EUFY_GATEWAY_EXPERIMENTAL_E10_LIVE_QUALITY="$(jq -r '.experimental_e10_live_quality // "off"' "$options")"
+export EUFY_GATEWAY_EXPERIMENTAL_E10_QUALITY_SCTP_ROLE="$(jq -r '.experimental_e10_quality_sctp_role // "client"' "$options")"
 if [ ! -s "$token_file" ]; then
   umask 077
   token_tmp="${token_file}.tmp"

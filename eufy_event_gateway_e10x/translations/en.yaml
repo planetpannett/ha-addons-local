@@ -95,6 +95,9 @@ configuration:
   experimental_e10_live_quality:
     name: E10 live quality (untested)
     description: off (default) keeps the normal video-only call. Otherwise each E10 call opens the camera's data channel and asks for this live quality (2k for full resolution). Borrowed from the S350, not yet confirmed on the E10; if the camera ignores it, video carries on as before. Look for e10_quality in the log.
+  experimental_e10_quality_sctp_role:
+    name: E10 live quality data-link role
+    description: Which side starts the data link that carries the quality request. client (default) starts it from the gateway; server waits for the camera, as 0.1.275.2 did. Only used when E10 live quality is on.
   username:
     name: Eufy username
     description: Dedicated guest Eufy account shared with the required cameras.

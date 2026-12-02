@@ -194,6 +194,12 @@ export interface NvrRtcOptions {
   readonly e10LiveQuality?: number;
   /** LOCAL EXPERIMENT (E10 live quality): value-free progress lines (event, message). */
   readonly onE10Quality?: (event: string, message: string) => void;
+  /**
+   * LOCAL EXPERIMENT (E10 live quality): which side starts the data channel's SCTP
+   * association. The peer library always waits (server) when it answers a call;
+   * on the E10 nothing then opens, so "client" (default) sends the INIT itself.
+   */
+  readonly e10QualitySctpRole?: "client" | "server";
 
   /**
    * Total owned lifetime, including signalling and media. Omission keeps the
@@ -1370,7 +1376,10 @@ export class NvrRtcSession {
       await this.#step("peer_setup", () => {
         if (!this.#e10Offer) for (const label of ["WebrtcDataChannel", "audio", "idr", "video", "notify", "download"]) this.#attach(peer.createDataChannel(label));
         // LOCAL EXPERIMENT (E10 live quality): our own control channel on the kept SCTP section.
-        else if (this.#e10Offer.dataMid !== undefined) this.#e10QualityAttach(peer.createDataChannel("WebrtcDataChannel"), "local");
+        else if (this.#e10Offer.dataMid !== undefined) {
+          this.#e10QualityAttach(peer.createDataChannel("WebrtcDataChannel"), "local");
+          this.#e10QualitySctpRole(peer);
+        }
         // The RTP-only peer has no SCTP-created ICE transport at this point.
         // Retain the existing RTP receiver's stock peer timing and bounded owner.
         if (!this.#e10Offer) {
@@ -1379,6 +1388,7 @@ export class NvrRtcSession {
         }
       });
       await this.#step("remote_description", () => peer.setRemoteDescription(new RTCSessionDescription(offer.sdp, "offer"))); this.#guard();
+      if (this.#e10Offer?.dataMid !== undefined) this.#e10QualityWatchSctp(peer);
       if (this.#e10Offer) await this.#step("peer_setup", () => installE10RelayLifetime(peer, this.#negotiation.signal));
       this.#offerApplied = true;
       for (const candidate of this.#pendingCandidates.splice(0)) await this.#candidate(candidate);
@@ -1509,6 +1519,51 @@ export class NvrRtcSession {
 
     // A channel the camera opens can already be open when it is announced.
     if (channel.readyState === "open") open();
+  }
+
+  /**
+   * LOCAL EXPERIMENT (E10 live quality). The peer library makes the answering side
+   * the SCTP server, which only waits for an INIT. Unless "server" is chosen, start
+   * the association from this side instead, with the odd stream ids that belong to
+   * the DTLS server role this answer takes.
+   */
+  #e10QualitySctpRole(peer: RTCPeerConnection): void {
+    const role = this.options.e10QualitySctpRole ?? "client";
+    if (role !== "client") return;
+    type StartableSctp = { start(port: number): Promise<void>; sctp: { isServer: boolean; start(port?: number): Promise<void> } };
+    const transport = peer.sctpTransport as unknown as StartableSctp | undefined;
+    if (!transport) { this.#e10QualityReport("e10_quality_sctp", "role=client applied=false reason=no_transport"); return; }
+    transport.start = async (port: number): Promise<void> => {
+      (transport as unknown as { dataChannelId: number }).dataChannelId = 1;
+      transport.sctp.isServer = false;
+      this.#e10QualityReport("e10_quality_sctp", "role=client init_sent=true");
+      await transport.sctp.start(port);
+    };
+  }
+
+  /** Report the association outcome (value-free). Subscribes after bundling, which replaces the SCTP object. */
+  #e10QualityWatchSctp(peer: RTCPeerConnection): void {
+    type WatchedSctp = { sctp: { associationState: number; stateChanged: { connected: { subscribe(f: () => void): unknown }; closed: { subscribe(f: () => void): unknown } } };
+      dtlsTransport: { state: string } };
+    const transport = peer.sctpTransport as unknown as WatchedSctp | undefined;
+    const role = this.options.e10QualitySctpRole ?? "client";
+    if (!transport) return;
+    try {
+      transport.sctp.stateChanged.connected.subscribe(() => {
+        if (!this.#retired) this.#e10QualityReport("e10_quality_sctp", `state=connected role=${role}`);
+      });
+      transport.sctp.stateChanged.closed.subscribe(() => {
+        if (!this.#retired) this.#e10QualityReport("e10_quality_sctp", `state=closed role=${role}`);
+      });
+    } catch { /* Diagnostics only. */ }
+    const timer = setTimeout(() => {
+      if (this.#retired) return;
+      let association = -1, dtls = "unknown";
+      try { association = peer.sctpTransport ? (peer.sctpTransport as unknown as WatchedSctp).sctp.associationState : -1; } catch { /* ignore */ }
+      try { dtls = peer.sctpTransport ? (peer.sctpTransport as unknown as WatchedSctp).dtlsTransport.state : "none"; } catch { /* ignore */ }
+      if (association !== 4) this.#e10QualityReport("e10_quality_sctp_stalled", `association=${association} dtls=${dtls} role=${role} (4 = established)`);
+    }, 15_000);
+    timer.unref?.();
   }
 
   /** Send one live-quality request per call, after video starts and a channel is open. */
